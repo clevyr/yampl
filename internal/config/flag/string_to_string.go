@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/csv"
 	"errors"
-	"io"
 	"maps"
 	"strings"
 )
@@ -16,7 +15,8 @@ type StringToString struct {
 	changed bool
 }
 
-// Set Format: a=1,b=2.
+// Set parses a key=value pair. Multiple pairs may be given on separate lines.
+// Commas are always part of the value, so that a value can't define other vars.
 func (s *StringToString) Set(val string) error {
 	val = strings.TrimSpace(val)
 	count := strings.Count(val, "=")
@@ -27,28 +27,17 @@ func (s *StringToString) Set(val string) error {
 	case 1:
 		records = append(records, val)
 	default:
-		r := csv.NewReader(strings.NewReader(val))
-		r.TrimLeadingSpace = true
-		for {
-			line, err := r.Read()
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					break
-				}
-				return err
-			}
-
-			r.FieldsPerRecord = 0 // Prevent wrong number of fields error
-
-			for _, v := range line {
-				switch {
-				case strings.Contains(v, "="):
-					records = append(records, v)
-				case len(records) != 0:
-					records[len(records)-1] += "\n" + v
-				default:
-					return ErrStringToStringFormat
-				}
+		for line := range strings.Lines(val) {
+			line = strings.TrimLeft(strings.TrimRight(line, "\r\n"), " \t")
+			switch {
+			case line == "":
+				continue
+			case strings.Contains(line, "="):
+				records = append(records, line)
+			case len(records) != 0:
+				records[len(records)-1] += "\n" + line
+			default:
+				return ErrStringToStringFormat
 			}
 		}
 	}

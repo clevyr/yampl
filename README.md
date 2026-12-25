@@ -140,6 +140,9 @@ Also, see [templating](#templating) and [example](#examples) sections.
 > [!NOTE]
 > All variables must be set for a node to be changed.
 
+> [!NOTE]
+> Everything after the first `=` is the value, including commas. A single `-v` can also set multiple variables if each `key=value` is on its own line, so don't pass untrusted text that may contain newlines.
+
 3. Using a [Sprig](https://masterminds.github.io/sprig/) function:
     ```shell
     $ cat example.yaml

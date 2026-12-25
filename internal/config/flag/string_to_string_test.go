@@ -24,14 +24,32 @@ func TestStringToString_Set(t *testing.T) {
 			require.NoError,
 		},
 		{
-			"two values",
+			"comma does not start another var",
 			args{"a=b,c=d"},
+			&StringToString{value: map[string]string{"a": "b,c=d"}, changed: true},
+			require.NoError,
+		},
+		{
+			"quotes are literal",
+			args{`a="b",c=d`},
+			&StringToString{value: map[string]string{"a": `"b",c=d`}, changed: true},
+			require.NoError,
+		},
+		{
+			"value with equals",
+			args{"a=Yg=="},
+			&StringToString{value: map[string]string{"a": "Yg=="}, changed: true},
+			require.NoError,
+		},
+		{
+			"crlf",
+			args{"a=b\r\nc=d\r\n"},
 			&StringToString{value: map[string]string{"a": "b", "c": "d"}, changed: true},
 			require.NoError,
 		},
 		{
 			"multiline value",
-			args{"a=b\nc,d=e"},
+			args{"a=b\nc\nd=e"},
 			&StringToString{value: map[string]string{"a": "b\nc", "d": "e"}, changed: true},
 			require.NoError,
 		},
@@ -72,6 +90,7 @@ func TestStringToString_Set(t *testing.T) {
 			require.NoError,
 		},
 		{"error empty", args{""}, &StringToString{}, require.Error},
+		{"error first line", args{"a\nb=c\nd=e"}, &StringToString{}, require.Error},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
