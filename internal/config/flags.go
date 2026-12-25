@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"gabe565.com/utils/slogx"
+	"github.com/clevyr/yampl/internal/config/flag"
 	"github.com/spf13/cobra"
 )
 
@@ -20,6 +21,7 @@ const (
 	IndentFlag          = "indent"
 	StripFlag           = "strip"
 	NoSourceCommentFlag = "no-source-comment"
+	AllowFlag           = "allow"
 
 	IgnoreUnsetErrorsFlag    = "ignore-unset-errors"
 	IgnoreTemplateErrorsFlag = "ignore-template-errors"
@@ -50,6 +52,11 @@ func (c *Config) RegisterFlags(cmd *cobra.Command) {
 	cmd.Flags().BoolVarP(&c.Strip, StripFlag, "s", c.Strip, "Strip template comments from output")
 	cmd.Flags().BoolVar(&c.NoSourceComment, NoSourceCommentFlag, c.NoSourceComment,
 		"Disables source path comment when run against multiple files or a dir",
+	)
+
+	cmd.Flags().Var(&c.Allow, AllowFlag,
+		"Allow templates to use functions that are disabled by default (comma-separated: "+
+			strings.Join(flag.AllowStrings(), ", ")+")",
 	)
 
 	cmd.Flags().BoolVar(&c.IgnoreUnsetErrors, IgnoreUnsetErrorsFlag, c.IgnoreUnsetErrors,

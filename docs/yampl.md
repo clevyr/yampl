@@ -14,6 +14,7 @@ yampl [files | dirs] [-v key=value...] [flags]
 ### Options
 
 ```
+      --allow strings            Allow templates to use functions that are disabled by default (comma-separated: env, dns)
   -h, --help                     help for yampl
       --ignore-template-errors   Continue processing a file even if a template fails
       --ignore-unset-errors      Exit with an error if a template variable is not set (default true)

@@ -16,6 +16,7 @@ type Config struct {
 	Indent          int
 	Strip           bool
 	NoSourceComment bool
+	Allow           flag.Allow
 
 	IgnoreUnsetErrors    bool
 	IgnoreTemplateErrors bool

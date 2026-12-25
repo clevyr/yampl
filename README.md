@@ -236,7 +236,13 @@ For example, the variable `-v tag=latest` can be used as `{{ .tag }}`.
 
 ### Functions
 
-All [Sprig functions](https://masterminds.github.io/sprig/) are available in templates, along with some extras:
+All [Sprig functions](https://masterminds.github.io/sprig/) are available in templates, along with some extras.
+
+Since templates can come from files you don't control, some functions return an error unless enabled:
+- `env` and `expandenv` require `--allow=env`.
+- `getHostByName` requires `--allow=dns`.
+
+Enable all three with `--allow=env,dns`.
 
 #### `current`
 

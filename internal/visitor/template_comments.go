@@ -169,6 +169,8 @@ func (t *TemplateComments) Template(
 	tmpl, err := template.New("").
 		Funcs(yamplTemplate.FuncMap(
 			yamplTemplate.WithCurrent(oldVal),
+			yamplTemplate.WithEnv(t.conf.Allow.Env),
+			yamplTemplate.WithDNS(t.conf.Allow.DNS),
 		)).
 		Delims(t.conf.LeftDelim, t.conf.RightDelim).
 		Option("missingkey=error").
