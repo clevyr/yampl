@@ -9,7 +9,7 @@ concurrency:
 jobs:
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -43,72 +43,24 @@ jobs:
 
   build:
     name: Build
-    runs-on: ubuntu-latest
+    if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v')
+    uses: clevyr/goreleaser-workflow/.github/workflows/goreleaser.yaml@8f6f23a0bf98d4012d2c371b6ed5f876e67bc010 # v1.0.0
     permissions:
-      contents: write
-      packages: write
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-      - name: Set build variables
-        id: vars
-        run: |
-          args='release --clean'
-          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
-            args+=' --snapshot'
-          fi
-          echo "args=$args" >> $GITHUB_OUTPUT
-      - name: Generate Token
-        id: app-token
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
-          repositories: yampl,homebrew-tap
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
-        with:
-          version: latest
-          args: ${{ steps.vars.outputs.args }}
-        env:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-          FURY_TOKEN: ${{ secrets.FURY_TOKEN }}
-          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
-      - name: Push beta image
-        if: github.ref_name == 'main'
-        run: |
-          export REPO="$(tr '[[:upper:]]' '[[:lower:]]' <<< "ghcr.io/$GITHUB_REPOSITORY")"
-          IMAGES=()
-          while read -r IMAGE; do
-            docker push "$IMAGE"
-            IMAGES+=("$IMAGE")
-          done \
-            < <(docker image ls --format=json | \
-              yq --input-format=json --no-doc '
-                select(.Repository == strenv(REPO) and .Tag == "beta-*") |
-                .Repository + ":" + .Tag
-              ')
+      contents: read
 
-          docker manifest create "$REPO:beta" "${IMAGES[@]}"
-          docker manifest push "$REPO:beta"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: dist
-          path: dist
+  publish:
+    name: Publish
+    needs: [lint, test]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    uses: clevyr/goreleaser-workflow/.github/workflows/goreleaser.yaml@8f6f23a0bf98d4012d2c371b6ed5f876e67bc010 # v1.0.0
+    permissions:
+      contents: read
+      packages: write
+    with:
+      publish: true
+      snapshot: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    secrets:
+      FURY_TOKEN: ${{ secrets.FURY_TOKEN }}
+      AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+      BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
+      BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
