@@ -7,6 +7,22 @@ import (
 
 type Vars map[string]any
 
+// Clone returns a copy that includes nested Vars, since template functions like
+// Sprig's `set` can modify them.
+func (vars Vars) Clone() Vars {
+	if vars == nil {
+		return nil
+	}
+	clone := make(Vars, len(vars))
+	for k, v := range vars {
+		if nested, ok := v.(Vars); ok {
+			v = nested.Clone()
+		}
+		clone[k] = v
+	}
+	return clone
+}
+
 func (vars Vars) Fill(src map[string]string) {
 	for key, val := range src {
 		split := strings.Split(key, ".")

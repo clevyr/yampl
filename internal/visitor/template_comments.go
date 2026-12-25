@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"strconv"
 	"strings"
 	"text/template"
@@ -178,7 +177,7 @@ func (t *TemplateComments) Template(
 		return nil, err
 	}
 
-	data := maps.Clone(t.conf.Vars)
+	data := t.conf.Vars.Clone()
 	if data != nil {
 		data.InjectCurrent(oldVal) //nolint:staticcheck // Supports the deprecated .Value var
 	}

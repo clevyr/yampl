@@ -138,3 +138,15 @@ func TestVars_Val(t *testing.T) {
 		})
 	}
 }
+
+func TestVars_Clone(t *testing.T) {
+	assert.Nil(t, Vars(nil).Clone())
+
+	vars := Vars{"a": "a", "b": Vars{"c": Vars{"d": "d"}}}
+	clone := vars.Clone()
+	assert.Equal(t, vars, clone)
+
+	clone.SetNested("changed", "a")
+	clone.SetNested("changed", "b", "c", "d")
+	assert.Equal(t, Vars{"a": "a", "b": Vars{"c": Vars{"d": "d"}}}, vars)
+}
