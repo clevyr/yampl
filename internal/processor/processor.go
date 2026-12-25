@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,12 @@ type FileTask struct {
 	Path    string
 	Mode    os.FileMode
 	Content string
+
+	// root and name locate files that were found by walking a directory. All access
+	// goes through root, so that symlinks can't escape the requested directory.
+	// They are unset for files that were given explicitly.
+	root *os.Root
+	name string
 }
 
 var ErrStdinInplace = errors.New("-i or --inplace may not be used with stdin")
@@ -50,22 +57,32 @@ func processStdin(conf *config.Config, stdin io.Reader, stdout io.Writer) error 
 }
 
 func walkPaths(conf *config.Config, args []string, stdout io.Writer) error {
-	var hasDir bool
+	roots := make(map[string]*os.Root)
+	defer func() {
+		for _, root := range roots {
+			_ = root.Close()
+		}
+	}()
+
 	for _, arg := range args {
-		if stat, err := os.Lstat(arg); err == nil {
-			if stat.IsDir() {
-				hasDir = true
-				break
+		if _, ok := roots[arg]; ok {
+			continue
+		}
+		if stat, err := os.Lstat(arg); err == nil && stat.IsDir() {
+			root, err := os.OpenRoot(arg)
+			if err != nil {
+				return err
 			}
+			roots[arg] = root
 		}
 	}
 
-	multiFile := len(args) > 1 || hasDir
+	multiFile := len(args) > 1 || len(roots) != 0
 	if !conf.NoSourceComment {
 		conf.NoSourceComment = !multiFile
 	}
 
-	tasks, err := collectTasks(conf, args, multiFile)
+	tasks, err := collectTasks(conf, args, roots, multiFile)
 	if err != nil {
 		return err
 	}
@@ -85,33 +102,48 @@ func walkPaths(conf *config.Config, args []string, stdout io.Writer) error {
 	return nil
 }
 
-func collectTasks(conf *config.Config, args []string, logErrors bool) ([]FileTask, error) {
+func collectTasks(
+	conf *config.Config,
+	args []string,
+	roots map[string]*os.Root,
+	logErrors bool,
+) ([]FileTask, error) {
 	var errs []error
 	var tasks []FileTask
 
+	collect := func(path string, task *FileTask, err error) {
+		if err != nil {
+			if logErrors {
+				slog.Error("Failed to template file", "path", path, "error", err)
+			}
+			errs = append(errs, err)
+			return
+		}
+		tasks = append(tasks, *task)
+	}
+
 	for _, arg := range args {
-		if err := filepath.WalkDir(arg, func(path string, d fs.DirEntry, err error) error {
+		root, ok := roots[arg]
+		if !ok {
+			task, err := TemplateFile(conf, arg)
+			collect(arg, task, err)
+			continue
+		}
+
+		if err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+			name = filepath.FromSlash(name)
+			path := filepath.Join(arg, name)
 			if err != nil {
-				if logErrors {
-					slog.Error("Failed to template file", "error", err)
-				}
-				errs = append(errs, err)
+				collect(path, nil, err)
 				return nil
 			}
 
-			if d.IsDir() || path != arg && !util.IsYaml(path) {
+			if d.IsDir() || !util.IsYaml(name) {
 				return nil
 			}
 
-			task, err := TemplateFile(conf, path)
-			if err != nil {
-				if logErrors {
-					slog.Error("Failed to template file", "path", path, "error", err)
-				}
-				errs = append(errs, err)
-				return nil
-			}
-			tasks = append(tasks, *task)
+			task, err := templateRootFile(conf, root, name, path)
+			collect(path, task, err)
 			return nil
 		}); err != nil {
 			return nil, err
@@ -124,14 +156,35 @@ func collectTasks(conf *config.Config, args []string, logErrors bool) ([]FileTas
 	return tasks, nil
 }
 
+// TemplateFile templates a file that was given explicitly. Symlinks are followed.
 func TemplateFile(conf *config.Config, path string) (*FileTask, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	defer func(f *os.File) {
+	return templateOpenFile(conf, path, f)
+}
+
+// templateRootFile templates a file that was found by walking root.
+func templateRootFile(conf *config.Config, root *os.Root, name, path string) (*FileTask, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+
+	task, err := templateOpenFile(conf, path, f)
+	if err != nil {
+		return nil, err
+	}
+	task.root, task.name = root, name
+	return task, nil
+}
+
+// templateOpenFile templates and closes f.
+func templateOpenFile(conf *config.Config, path string, f *os.File) (*FileTask, error) {
+	defer func() {
 		_ = f.Close()
-	}(f)
+	}()
 
 	stat, err := f.Stat()
 	if err != nil {
@@ -167,49 +220,63 @@ func FlushFile(conf *config.Config, w io.Writer, task FileTask) error {
 		return err
 	}
 
-	temp, err := os.CreateTemp("", "yampl_*_"+filepath.Base(task.Path))
+	if task.root != nil {
+		return writeInplace(task.root, task.name, task.Mode, s)
+	}
+
+	root, err := os.OpenRoot(filepath.Dir(task.Path))
 	if err != nil {
 		return err
 	}
 	defer func() {
-		_ = temp.Close()
-		_ = os.Remove(temp.Name())
+		_ = root.Close()
 	}()
+	return writeInplace(root, filepath.Base(task.Path), task.Mode, s)
+}
 
-	if _, err := temp.WriteString(s); err != nil {
-		return err
-	}
+// writeInplace replaces name with a temp file from the same directory. If that isn't
+// possible, for example in a read-only directory or when name is a bind mount, the
+// existing file is overwritten instead.
+func writeInplace(root *os.Root, name string, mode os.FileMode, s string) error {
+	tempName := filepath.Join(filepath.Dir(name), "."+filepath.Base(name)+"."+rand.Text()+".tmp")
 
-	if err := temp.Chmod(task.Mode); err != nil {
-		return err
-	}
+	temp, err := root.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		defer func() {
+			_ = temp.Close()
+			_ = root.Remove(tempName)
+		}()
 
-	if err := temp.Close(); err != nil {
-		return err
-	}
-
-	if err := os.Rename(temp.Name(), task.Path); err != nil {
-		slog.Debug("Failed to rename file. Attempting to copy contents.",
-			"from", temp.Name(),
-			"to", task.Path,
-			"error", err,
-		)
-
-		out, err := os.OpenFile(task.Path, os.O_WRONLY|os.O_TRUNC, task.Mode)
-		if err != nil {
+		if _, err := temp.WriteString(s); err != nil {
 			return err
 		}
 
-		if _, err := out.WriteString(s); err != nil {
+		if err := temp.Chmod(mode); err != nil {
 			return err
 		}
 
-		if err := out.Close(); err != nil {
+		if err := temp.Close(); err != nil {
 			return err
+		}
+
+		err = root.Rename(tempName, name)
+		if err == nil {
+			return nil
 		}
 	}
 
-	return nil
+	slog.Debug("Failed to replace file. Attempting to overwrite contents.", "name", name, "error", err)
+
+	out, err := root.OpenFile(name, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return err
+	}
+
+	if _, err := out.WriteString(s); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 func templateReader(conf *config.Config, path string, r io.Reader) (string, error) {
