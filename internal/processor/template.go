@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/clevyr/yampl/internal/config"
+	"github.com/clevyr/yampl/internal/parser"
 	"github.com/clevyr/yampl/internal/visitor"
 	"go.yaml.in/yaml/v4"
 )
@@ -30,26 +31,20 @@ func templateReader(conf *config.Config, path string, r io.Reader) (string, erro
 		src = strings.Repeat("\n", n-1) + docSeparator + body
 	}
 
-	docs, err := decode(src)
+	file, err := parser.Parse(src)
 	if err != nil {
 		return "", err
 	}
-	if len(docs) == 0 {
+	if len(file.Docs) == 0 {
 		// Nothing to template, but the file may contain comments
 		return string(b), nil
 	}
-
-	// Blank lines are not part of the YAML node tree, so they are replaced with
-	// comments that get removed after encoding.
-	marker := newBlankLineMarker()
-	if marked, err := decode(markBlankLines(src, marker, docs)); err == nil && equalDocs(docs, marked) {
-		docs = marked
-	} else {
-		slog.Warn("Failed to preserve blank lines", "file", path)
+	if !file.HasMarkers() {
+		slog.Warn("Failed to preserve blank lines and comments on empty values", "file", path)
 	}
 
 	v := visitor.NewTemplateComments(conf, path)
-	for _, doc := range docs {
+	for _, doc := range file.Docs {
 		if err := v.Run(doc); err != nil {
 			var nodeErr visitor.NodeError
 			if errors.As(err, &nodeErr) {
@@ -59,31 +54,16 @@ func templateReader(conf *config.Config, path string, r io.Reader) (string, erro
 		}
 	}
 
-	s, err := encode(conf, docs)
+	s, err := encode(conf, file.Docs)
 	if err != nil {
 		return "", err
 	}
 
-	s = header + unmarkBlankLines(s, marker)
+	s = header + file.RestoreBlankLines(s)
 	if crlf {
 		s = strings.ReplaceAll(s, "\n", "\r\n")
 	}
 	return s, nil
-}
-
-func decode(s string) ([]*yaml.Node, error) {
-	var docs []*yaml.Node
-	decoder := yaml.NewDecoder(strings.NewReader(s))
-	for {
-		var n yaml.Node
-		if err := decoder.Decode(&n); err != nil {
-			if errors.Is(err, io.EOF) {
-				return docs, nil
-			}
-			return nil, err
-		}
-		docs = append(docs, &n)
-	}
 }
 
 func encode(conf *config.Config, docs []*yaml.Node) (string, error) {

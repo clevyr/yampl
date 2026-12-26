@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"github.com/clevyr/yampl/internal/config"
+	"github.com/clevyr/yampl/internal/parser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v4"
 )
 
 func TestFindArgs_Run(t *testing.T) {
@@ -24,6 +24,8 @@ func TestFindArgs_Run(t *testing.T) {
 		{"simple", config.New(), "a: a #yampl {{ .b }}", []string{"b"}},
 		{"key comment", config.New(), "a: #yampl {{ .b }}", []string{"b"}},
 		{"seq item", config.New(), "a:\n  - a #yampl {{ .b }}", []string{"b"}},
+		{"empty seq item", config.New(), "a:\n  - #yampl {{ .b }}\n  - c", []string{"b"}},
+		{"empty anchored value", config.New(), "a: &x #yampl {{ .b }}", []string{"b"}},
 		{"anchor", config.New(), "a: &x a #yampl {{ .b }}", []string{"b"}},
 		{"empty flow map", config.New(), "a: {} #yampl {{ .b }}", []string{"b"}},
 		{"empty flow seq", config.New(), "a: [] #yampl {{ .b }}", []string{"b"}},
@@ -33,11 +35,13 @@ func TestFindArgs_Run(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var n yaml.Node
-			require.NoError(t, yaml.Unmarshal([]byte(tt.source), &n))
+			file, err := parser.Parse(tt.source)
+			require.NoError(t, err)
 
 			v := NewFindArgs(tt.conf)
-			v.Run(&n)
+			for _, doc := range file.Docs {
+				v.Run(doc)
+			}
 
 			got := make([]string, 0, len(tt.want))
 			for _, val := range v.Values() {
