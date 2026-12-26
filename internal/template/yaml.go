@@ -3,24 +3,17 @@ package template
 import (
 	"bytes"
 
-	"github.com/goccy/go-yaml"
+	"go.yaml.in/yaml/v4"
 )
 
 func toYaml(v any) (string, error) {
-	data, err := yaml.MarshalWithOptions(v, yaml.IndentSequence(true))
+	data, err := yaml.Dump(v,
+		yaml.WithV3Defaults(),
+		yaml.WithIndent(2), //nolint:mnd
+		yaml.WithLineWidth(-1),
+	)
 	if err != nil {
 		return "", err
 	}
-
-	// IndentSequence also indents the root sequence; shift it back so
-	// top-level lists start at column zero
-	if bytes.HasPrefix(data, []byte("  - ")) {
-		lines := bytes.Split(data, []byte("\n"))
-		for i, line := range lines {
-			lines[i] = bytes.TrimPrefix(line, []byte("  "))
-		}
-		data = bytes.Join(lines, []byte("\n"))
-	}
-
 	return string(bytes.TrimSuffix(data, []byte("\n"))), nil
 }

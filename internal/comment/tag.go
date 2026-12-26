@@ -2,6 +2,13 @@ package comment
 
 type Tag string
 
+func (t Tag) ToYaml() string {
+	if t == NoTag {
+		return ""
+	}
+	return "!!" + string(t)
+}
+
 const tagSep = ":"
 
 const (

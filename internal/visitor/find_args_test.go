@@ -5,13 +5,12 @@ import (
 	"testing"
 
 	"github.com/clevyr/yampl/internal/config"
-	"github.com/clevyr/yampl/internal/parser"
-	"github.com/goccy/go-yaml/ast"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 )
 
-func TestFindArgs_Visit(t *testing.T) {
+func TestFindArgs_Run(t *testing.T) {
 	confWithVar := config.New()
 	confWithVar.Vars = config.Vars{"b": "b"}
 
@@ -34,13 +33,11 @@ func TestFindArgs_Visit(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			file, err := parser.ParseBytes([]byte(tt.source))
-			require.NoError(t, err)
+			var n yaml.Node
+			require.NoError(t, yaml.Unmarshal([]byte(tt.source), &n))
 
 			v := NewFindArgs(tt.conf)
-			for _, doc := range file.Docs {
-				ast.Walk(v, doc.Body)
-			}
+			v.Run(&n)
 
 			got := make([]string, 0, len(tt.want))
 			for _, val := range v.Values() {

@@ -9,8 +9,7 @@ import (
 	"github.com/clevyr/yampl/internal/comment"
 	"github.com/clevyr/yampl/internal/config"
 	yamplTemplate "github.com/clevyr/yampl/internal/template"
-	"github.com/goccy/go-yaml/ast"
-	"github.com/goccy/go-yaml/token"
+	"go.yaml.in/yaml/v4"
 )
 
 func NewFindArgs(conf *config.Config) *FindArgs {
@@ -60,26 +59,28 @@ type FindArgs struct {
 	matches map[string]MatchSlice
 }
 
-//nolint:ireturn
-func (f *FindArgs) Visit(n ast.Node) ast.Visitor {
-	tmplSrc, _, _ := comment.Parse(f.conf.Prefix, n)
-	if tmplSrc == "" {
-		// Comments on empty flow collections attach to the closing
-		// bracket's next token instead of the node itself
-		if val, ok := n.(*ast.MappingNode); ok && val.End != nil && val.End.NextType() == token.CommentType {
-			tmplSrc, _, _ = comment.ParseGroup(f.conf.Prefix, ast.CommentGroup([]*token.Token{val.End.Next}))
-		}
+func (f *FindArgs) Run(n *yaml.Node) {
+	if tmplSrc, _ := comment.Parse(f.conf.Prefix, n); tmplSrc != "" {
+		f.FindArgs(n, n.Value, tmplSrc)
 	}
 
-	if tmplSrc != "" {
-		f.FindArgs(n, tmplSrc)
+	if n.Kind != yaml.MappingNode {
+		for _, n := range n.Content {
+			f.Run(n)
+		}
+		return
 	}
-	return f
+
+	for i := 0; i < len(n.Content); i += 2 {
+		key, val := n.Content[i], n.Content[i+1]
+		if tmplSrc, _ := comment.Parse(f.conf.Prefix, key); tmplSrc != "" {
+			f.FindArgs(key, val.Value, tmplSrc)
+		}
+		f.Run(val)
+	}
 }
 
-func (f *FindArgs) FindArgs(n ast.Node, tmplSrc string) {
-	value := nodeValue(n)
-
+func (f *FindArgs) FindArgs(n *yaml.Node, value, tmplSrc string) {
 	tmpl, err := template.New("").
 		Funcs(yamplTemplate.FuncMap(
 			yamplTemplate.WithCurrent(value),
@@ -92,23 +93,13 @@ func (f *FindArgs) FindArgs(n ast.Node, tmplSrc string) {
 	}
 
 	for _, field := range listTmplFields(tmpl) {
-		match := Match{
+		f.matches[field] = append(f.matches[field], Match{
 			Template: tmplSrc,
+			Line:     n.Line,
+			Column:   n.Column,
 			Value:    value,
-		}
-		if pos := n.GetToken().Position; pos != nil {
-			match.Line = pos.Line
-			match.Column = pos.Column
-		}
-		f.matches[field] = append(f.matches[field], match)
+		})
 	}
-}
-
-func nodeValue(n ast.Node) string {
-	if scalar, ok := n.(ast.ScalarNode); ok {
-		return fmt.Sprintf("%v", scalar.GetValue())
-	}
-	return ""
 }
 
 func listTmplFields(t *template.Template) []string {

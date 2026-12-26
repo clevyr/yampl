@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"cmp"
 	"encoding/base64"
 	"io"
 	"os"
@@ -11,7 +12,7 @@ import (
 	"github.com/clevyr/yampl/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func Test_templateReader(t *testing.T) {
@@ -136,9 +137,9 @@ func Test_templateReader(t *testing.T) {
 			require.NoError,
 		},
 		{
-			"original indentation preserved",
+			"indentation is normalized",
 			args{config.New(), strings.NewReader("a:\n    b: c #yampl d")},
-			"a:\n    b: d #yampl d\n",
+			"a:\n  b: d #yampl d\n",
 			require.NoError,
 		},
 		{
@@ -184,15 +185,99 @@ func Test_templateReader(t *testing.T) {
 			require.NoError,
 		},
 		{
-			"indent flag does not reformat existing content",
+			"indent flag applies to existing content",
 			args{indent4Conf, strings.NewReader("a:\n  b: c #yampl d")},
-			"a:\n  b: d #yampl d\n",
+			"a:\n    b: d #yampl d\n",
 			require.NoError,
 		},
 		{
 			"multiline with indicator first line uses literal",
 			args{config.New(), strings.NewReader(`a: x #yampl - test{{ "\n" }}- "2"`)},
 			"a: |- #yampl - test{{ \"\\n\" }}- \"2\"\n  - test\n  - \"2\"\n",
+			require.NoError,
+		},
+		{
+			"untagged number is not quoted",
+			args{config.New(), strings.NewReader("a: 1 #yampl 2")},
+			"a: 2 #yampl 2\n",
+			require.NoError,
+		},
+		{
+			"str tag quotes number",
+			args{config.New(), strings.NewReader("a: 1 #yampl:str 2")},
+			"a: \"2\" #yampl:str 2\n",
+			require.NoError,
+		},
+		{
+			"invalid int",
+			args{config.New(), strings.NewReader("a: 1 #yampl:int b")},
+			"",
+			require.Error,
+		},
+		{
+			"empty seq result",
+			args{config.New(), strings.NewReader("a: b #yampl:seq")},
+			"a: b #yampl:seq\n",
+			require.NoError,
+		},
+		{
+			"seq tag with map result",
+			args{config.New(), strings.NewReader("a: b #yampl:seq {c: d}")},
+			"",
+			require.Error,
+		},
+		{
+			"sequence item to map",
+			args{config.New(), strings.NewReader("- a #yampl:map {b: c}\n- d")},
+			"- {b: c} #yampl:map {b: c}\n- d\n",
+			require.NoError,
+		},
+		{
+			"sequence item to map with strip",
+			args{stripConf, strings.NewReader("- a #yampl:map {b: c}\n- d")},
+			"- b: c\n- d\n",
+			require.NoError,
+		},
+		{
+			"flow seq keeps comment",
+			args{config.New(), strings.NewReader("a: [b] # c\nd: e")},
+			"a: [b] # c\nd: e\n",
+			require.NoError,
+		},
+		{
+			"map order preserved",
+			args{config.New(), strings.NewReader("a: b #yampl:map {z: 1, a: 2}")},
+			"a: #yampl:map {z: 1, a: 2}\n  z: 1\n  a: 2\n",
+			require.NoError,
+		},
+		{
+			"current does not include line break markers",
+			args{config.New(), strings.NewReader("a: | #yampl {{ upper current }}\n  b\n\n  c\n")},
+			"a: | #yampl {{ upper current }}\n  B\n\n  C\n",
+			require.NoError,
+		},
+		{
+			"comment only",
+			args{config.New(), strings.NewReader("# a\n\n# b")},
+			"# a\n\n# b",
+			require.NoError,
+		},
+		{
+			"comment before document marker",
+			args{config.New(), strings.NewReader("# a\n\n---\nb: c")},
+			"# a\n\n---\nb: c\n",
+			require.NoError,
+		},
+		{
+			"emoji",
+			args{config.New(), strings.NewReader("a: 🎉 b #yampl 🎉 c")},
+			"a: 🎉 c #yampl 🎉 c\n",
+			require.NoError,
+		},
+		{
+			"crlf",
+			args{config.New(), strings.NewReader("a: a #yampl b\r\n\r\nc: d\r\n")},
+			"a: b #yampl b\r\n\r\nc: d\r\n",
 			require.NoError,
 		},
 	}
@@ -204,6 +289,53 @@ func Test_templateReader(t *testing.T) {
 				return
 			}
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// Test_templateReader_stable checks that data is kept, and that running again does
+// not change the output.
+func Test_templateReader_stable(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want string // Defaults to src
+	}{
+		{"anchored sequence item", "a:\n  - &a\n    b:\n      - c: d\n    e:\n      f: g\n", ""},
+		{"nested anchors", "a:\n  - &a\n    b:\n      - &b\n        c: d\n  - *b\n", ""},
+		{"tagged sequence item", "a:\n  - !!map\n    b: c\n", ""},
+		{"anchored literal", "a:\n  - &a |\n    b\n\n    c\n", ""},
+		{"consecutive blank lines", "a:\n\n  b: c\n\n\n  d: e\n\nf: g\n", ""},
+		{"blank lines around comments", "a: b\n\n# c\n\n# d\ne: f\n", ""},
+		{"blank lines in sequence", "a:\n  - b\n\n  - c: d\n\n    e: f\n", ""},
+		{"blank line before document marker", "a: b\n\n---\nc: d\n", ""},
+		{"comment before document marker", "a: b\n\n# c\n---\nd: e\n", ""},
+		{"blank line after document marker", "a: b\n---\n\nc: d\n", ""},
+		{"empty documents", "---\n# a\n---\n---\nb: c\n", ""},
+		{"literal", "a: |\n  b\n\n  c\n\nd: e\n", ""},
+		{"literal with trailing spaces", "a: |2-\n\n    b\n    \nc: d\n", ""},
+		{"literal keep", "a: |+\n  b\n\n\nc: d\n", ""},
+		{"folded", "a: >\n  b\n\n  c\n\nd: e\n", ""},
+		{"double quoted", "a: \"b \\\" #\n\n  c\"\n\nd: e\n", "a: \"b \\\" #\\nc\"\n\nd: e\n"},
+		{"single quoted", "a: 'b ''\n\n  c'\n\nd: e\n", ""},
+		{"plain", "a: b\n\n  c\n\nd: e\n", "a: |-\n  b\n  c\n\nd: e\n"},
+		{"flow", "a: [\n  b,\n\n  c, # ]\n\n]\n\nd: e\n", "a: [b, c, # ]\n]\n\nd: e\n"},
+		{"trailing blank lines", "a: b\n\n\n", "a: b\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := templateReader(config.New(), "", strings.NewReader(tt.src))
+			require.NoError(t, err)
+			assert.Equal(t, cmp.Or(tt.want, tt.src), got)
+
+			var want, data any
+			require.NoError(t, yaml.Unmarshal([]byte(tt.src), &want))
+			require.NoError(t, yaml.Unmarshal([]byte(got), &data))
+			assert.Equal(t, want, data)
+
+			again, err := templateReader(config.New(), "", strings.NewReader(got))
+			require.NoError(t, err)
+			assert.Equal(t, got, again)
 		})
 	}
 }

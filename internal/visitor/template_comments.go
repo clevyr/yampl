@@ -2,8 +2,6 @@ package visitor
 
 import (
 	"context"
-	"encoding/base64"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -13,11 +11,8 @@ import (
 
 	"github.com/clevyr/yampl/internal/comment"
 	"github.com/clevyr/yampl/internal/config"
-	"github.com/clevyr/yampl/internal/node"
 	yamplTemplate "github.com/clevyr/yampl/internal/template"
-	"github.com/goccy/go-yaml"
-	"github.com/goccy/go-yaml/ast"
-	"github.com/goccy/go-yaml/token"
+	"go.yaml.in/yaml/v4"
 )
 
 func NewTemplateComments(conf *config.Config, path string) TemplateComments {
@@ -33,142 +28,69 @@ func NewTemplateComments(conf *config.Config, path string) TemplateComments {
 	}
 }
 
-//nolint:ireturn
-func (t *TemplateComments) Visit(n ast.Node) ast.Visitor {
-	if t.err == nil {
-		if err := t.Run(n); err != nil {
-			var printable node.PrintableError
-			if errors.As(err, &printable) {
-				t.err = printable
-			} else {
-				t.err = node.NewPrintableError(err, n)
-			}
-			return nil
-		}
-	}
-	return t
-}
-
 type TemplateComments struct {
 	conf *config.Config
 	log  *slog.Logger
 	path string
-	err  error
 }
 
-func (t *TemplateComments) Error() error {
-	return t.err
-}
+func (t TemplateComments) Run(n *yaml.Node) error {
+	if tmplSrc, tmplTag := comment.Parse(t.conf.Prefix, n); tmplSrc != "" {
+		return t.templateNode(n, n, tmplSrc, tmplTag)
+	}
 
-func (t *TemplateComments) Run(n ast.Node) error { //nolint:gocognit,gocyclo,cyclop
-	switch n := n.(type) {
-	case *ast.MappingValueNode:
-		// Comments attach to the value an anchor wraps, not the anchor itself
-		anchor, _ := n.Value.(*ast.AnchorNode)
-		value := n.Value
-		if anchor != nil {
-			value = anchor.Value
-		}
-
-		// Comment after value
-		tmplSrc, tmplTag, tmplTk := comment.Parse(t.conf.Prefix, value)
-		if t.conf.Strip {
-			if err := value.SetComment(nil); err != nil {
+	if n.Kind != yaml.MappingNode {
+		for _, n := range n.Content {
+			if err := t.Run(n); err != nil {
 				return err
 			}
-		}
-
-		if tmplSrc == "" { //nolint:nestif
-			// Edge case where comment is set on key
-			if tmplSrc, tmplTag, tmplTk = comment.Parse(t.conf.Prefix, n.Key); tmplSrc != "" {
-				if !t.conf.Strip {
-					// Move comment from key to value
-					if err := value.SetComment(n.Key.GetComment()); err != nil {
-						return err
-					}
-				}
-				if err := n.Key.SetComment(nil); err != nil {
-					return err
-				}
-			}
-
-			if tmplSrc == "" {
-				// Check for empty map with comment as next
-				val, ok := value.(*ast.MappingNode)
-				if ok && val.End != nil && val.End.NextType() == token.CommentType {
-					if !t.conf.Strip {
-						if err := val.SetComment(ast.CommentGroup([]*token.Token{val.End.Next})); err != nil {
-							return err
-						}
-					}
-					val.End.Next = nil
-					tmplSrc, tmplTag, tmplTk = comment.Parse(t.conf.Prefix, val)
-				}
+			if n.LineComment != "" && len(n.Content) != 0 {
+				// There is no key to hold the comment, so block style would move it
+				// to a different value.
+				n.Style |= yaml.FlowStyle
 			}
 		}
+		return nil
+	}
 
-		if tmplSrc != "" {
-			newNode, err := t.Template(n.Key, value, tmplSrc, tmplTag)
-			if err != nil {
-				return t.handleTemplateError(n, tmplSrc, tmplTk, err)
-			}
+	for i := 0; i < len(n.Content); i += 2 {
+		key, val := n.Content[i], n.Content[i+1]
 
-			if newNode != nil {
-				if anchor != nil {
-					anchor.Value = newNode
-				} else if err := n.Replace(newNode); err != nil {
-					return err
-				}
+		// The comment is on the key if the value is empty or starts on the next line.
+		if tmplSrc, tmplTag := comment.Parse(t.conf.Prefix, key); tmplSrc != "" {
+			if err := t.templateNode(key, val, tmplSrc, tmplTag); err != nil {
+				return err
 			}
+		} else if err := t.Run(val); err != nil {
+			return err
 		}
-	case *ast.SequenceNode:
-		for i, value := range n.Values {
-			anchor, _ := value.(*ast.AnchorNode)
-			if anchor != nil {
-				value = anchor.Value
-			}
-
-			tmplSrc, tmplTag, tmplTk := comment.Parse(t.conf.Prefix, value)
-			if tmplSrc == "" {
-				continue
-			}
-
-			if t.conf.Strip {
-				if err := value.SetComment(nil); err != nil {
-					return err
-				}
-			}
-
-			newNode, err := t.Template(nil, value, tmplSrc, tmplTag)
-			if err != nil {
-				return t.handleTemplateError(value, tmplSrc, tmplTk, err)
-			}
-
-			if newNode != nil {
-				if anchor != nil {
-					anchor.Value = newNode
-				} else if err := n.Replace(i, newNode); err != nil {
-					return err
-				}
-			}
-		}
+		comment.Move(key, val)
 	}
 	return nil
 }
 
-//nolint:gocognit,gocyclo,cyclop,nestif,ireturn,funlen
-func (t *TemplateComments) Template(
-	kn ast.Node,
-	vn ast.Node,
-	tmplSrc string,
-	tmplTag comment.Tag,
-) (ast.Node, error) {
-	oldVal := vn.GetToken().Value
-	log := t.nodeLogger(vn, tmplSrc)
+// templateNode templates val using the comment that is attached to src.
+func (t TemplateComments) templateNode(src, val *yaml.Node, tmplSrc string, tmplTag comment.Tag) error {
+	if t.conf.Strip {
+		src.LineComment = ""
+	}
+
+	if err := t.Template(val, tmplSrc, tmplTag); err != nil {
+		return t.handleTemplateError(NewNodeError(err, t.path, src, tmplSrc))
+	}
+	return nil
+}
+
+func (t TemplateComments) Template(n *yaml.Node, tmplSrc string, tmplTag comment.Tag) error {
+	log := t.log.With(
+		"tmpl", tmplSrc,
+		"file_pos", fmt.Sprintf("%d:%d", n.Line, n.Column),
+		"from", n.Value,
+	)
 
 	tmpl, err := template.New("").
 		Funcs(yamplTemplate.FuncMap(
-			yamplTemplate.WithCurrent(oldVal),
+			yamplTemplate.WithCurrent(n.Value),
 			yamplTemplate.WithEnv(t.conf.Allow.Env),
 			yamplTemplate.WithDNS(t.conf.Allow.DNS),
 		)).
@@ -176,186 +98,126 @@ func (t *TemplateComments) Template(
 		Option("missingkey=error").
 		Parse(tmplSrc)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	data := t.conf.Vars.Clone()
 	if data != nil {
-		data.InjectCurrent(oldVal) //nolint:staticcheck // Supports the deprecated .Value var
+		data.InjectCurrent(n.Value) //nolint:staticcheck // Supports the deprecated .Value var
 	}
 
 	var buf strings.Builder
-	buf.Grow(len(oldVal))
-	if err = tmpl.Execute(&buf, data); err != nil {
-		return nil, err
+	if err := tmpl.Execute(&buf, data); err != nil {
+		return err
 	}
 
-	if buf.String() != oldVal {
-		log.Debug("Updating value", "to", buf.String())
+	str := buf.String()
+	if str == n.Value {
+		return nil
+	}
+	log.Debug("Updating value", "to", str)
 
-		var v any
-		switch tmplTag {
-		case comment.NoTag, comment.StrTag:
-			s := buf.String()
-			if !utf8.ValidString(s) {
-				// Matches gopkg.in/yaml.v3, which base64-encodes invalid UTF-8
-				s = base64.StdEncoding.EncodeToString([]byte(s))
-			}
-			v = s
-		case comment.IntTag:
-			v, err = strconv.ParseInt(buf.String(), 10, 64)
-			if err != nil {
-				return nil, err
-			}
-		case comment.FloatTag:
-			v, err = strconv.ParseFloat(buf.String(), 64)
-			if err != nil {
-				return nil, err
-			}
-		case comment.BoolTag:
-			v, err = strconv.ParseBool(buf.String())
-			if err != nil {
-				return nil, err
-			}
-		case comment.SeqTag:
-			var seq []any
-			if err := yaml.NewDecoder(strings.NewReader(buf.String())).Decode(&seq); err != nil {
-				return nil, err
-			}
-			v = seq
-		case comment.MapTag:
-			var m map[any]any
-			if err := yaml.NewDecoder(strings.NewReader(buf.String())).Decode(&m); err != nil {
-				return nil, err
-			}
-			v = m
-		}
+	if tmplTag == comment.SeqTag || tmplTag == comment.MapTag {
+		return setCollection(n, str, tmplTag)
+	}
+	return setScalar(n, str, tmplTag)
+}
 
-		n, err := yaml.NewEncoder(
-			nil,
-			yaml.Indent(t.conf.Indent),
-			yaml.IndentSequence(true),
-			yaml.UseLiteralStyleIfMultiline(true),
-		).EncodeToNode(v)
+func setScalar(n *yaml.Node, str string, tag comment.Tag) error {
+	switch tag {
+	case comment.IntTag:
+		v, err := strconv.ParseInt(str, 10, 64)
 		if err != nil {
-			return nil, err
+			return err
 		}
-
-		if str, ok := n.(*ast.StringNode); ok {
-			lbc := token.DetectLineBreakCharacter(str.Value)
-			switch {
-			case needsDoubleQuote(str.Value):
-				str.Token.Type = token.DoubleQuoteType
-			case strings.Contains(str.Value, lbc):
-				// Prepare multiline string nodes for comment
-				b, err := str.MarshalYAML()
-				if err != nil {
-					return nil, err
-				}
-
-				// Only use a block scalar if it round-trips losslessly
-				var check string
-				if err := yaml.Unmarshal(b, &check); err == nil && check == str.Value {
-					if err := yaml.Unmarshal(b, &n); err != nil {
-						return nil, err
-					}
-				} else {
-					str.Token.Type = token.DoubleQuoteType
-				}
-			default:
-				// goccy's needs-quotes check misses some plain scalars that
-				// other parsers treat as non-strings or reject entirely
-				// (e.g. "30E3" parses as a float, "?" as a complex key).
-				// str.Value holds the rendered form, so only plain renderings
-				// need the check.
-				if str.Value == v && isAmbiguousPlain(str.Value) {
-					str.Token.Type = token.DoubleQuoteType
-				}
-			}
+		str = strconv.FormatInt(v, 10)
+	case comment.FloatTag:
+		v, err := strconv.ParseFloat(str, 64)
+		if err != nil {
+			return err
 		}
-
-		isFlowStyle := getIsFlowStyle(n)
-		switch n.(type) {
-		case *ast.MappingNode, *ast.MappingValueNode, *ast.SequenceNode:
-			// Children of a block collection render at the replaced value's
-			// column. Anchor it to the key so the indent is independent of
-			// where the old value happened to sit on the line.
-			if !isFlowStyle {
-				if kn != nil {
-					vn.GetToken().Position.Column = kn.GetToken().Position.Column + t.conf.Indent
-				} else {
-					vn.GetToken().Position.Column--
-				}
-			}
+		str = formatFloat(v)
+	case comment.BoolTag:
+		v, err := strconv.ParseBool(str)
+		if err != nil {
+			return err
 		}
-
-		if seq, ok := n.(*ast.SequenceNode); ok {
-			if isFlowStyle {
-				b, err := seq.MarshalYAML()
-				if err != nil {
-					return nil, err
-				}
-
-				if err := yaml.Unmarshal(b, &n); err != nil {
-					return nil, err
-				}
-
-				if c := vn.GetComment(); c != nil {
-					if err := n.SetComment(c); err != nil {
-						return nil, err
-					}
-
-					n.GetToken().Next = token.Comment(c.String(), c.String(), &token.Position{})
-				}
-			} else if kn != nil {
-				if err := kn.SetComment(vn.GetComment()); err != nil {
-					return nil, err
-				}
-			}
-		} else {
-			if err := n.SetComment(vn.GetComment()); err != nil {
-				return nil, err
-			}
-		}
-
-		return n, nil
+		str = strconv.FormatBool(v)
 	}
-	return nil, nil //nolint:nilnil // nil node means the value was unchanged
+
+	n.Style = 0
+	n.Alias = nil
+	n.Content = nil
+	n.SetString(str)
+	if strings.Contains(str, "\t") {
+		// Tabs are ambiguous with indentation in plain and block scalars
+		n.Style = yaml.DoubleQuotedStyle
+	}
+	if tag != comment.NoTag || utf8.ValidString(str) {
+		// Invalid UTF-8 is base64-encoded, so it needs to stay a string
+		n.Tag = tag.ToYaml()
+	} else {
+		n.Tag = comment.StrTag.ToYaml()
+	}
+	return nil
 }
 
-func (t *TemplateComments) nodeLogger(n ast.Node, tmplSrc string) *slog.Logger {
-	oldVal := n.GetToken().Value
-
-	log := t.log.With("path", n.GetPath(), "tmpl", tmplSrc)
-	if pos := n.GetToken().Position; pos != nil {
-		log = log.With("file_pos", fmt.Sprintf("%d:%d", pos.Line, pos.Column))
+func setCollection(n *yaml.Node, str string, tag comment.Tag) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(str), &doc); err != nil {
+		return err
 	}
-	log = log.With("from", oldVal)
-	return log
+
+	kind := yaml.SequenceNode
+	if tag == comment.MapTag {
+		kind = yaml.MappingNode
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != kind {
+		return fmt.Errorf("%w: %s", ErrUnexpectedType, tag)
+	}
+
+	content := doc.Content[0]
+	clearFlowStyle(content)
+	n.Kind = content.Kind
+	n.Content = content.Content
+	n.Style = content.Style
+	n.Tag = content.Tag
+	n.Value = ""
+	n.Alias = nil
+	return nil
 }
 
-func (t *TemplateComments) handleTemplateError(
-	n ast.Node,
-	tmplSrc string,
-	tmplTk *token.Token,
-	err error,
-) error {
+func clearFlowStyle(n *yaml.Node) {
+	n.Style &^= yaml.FlowStyle
+	for _, n := range n.Content {
+		clearFlowStyle(n)
+	}
+}
+
+func formatFloat(v float64) string {
+	b, err := yaml.Marshal(v)
+	if err != nil {
+		return strconv.FormatFloat(v, 'g', -1, 64)
+	}
+	s := strings.TrimSpace(string(b))
+	if !strings.ContainsAny(s, ".e") {
+		// Otherwise, YAML would read it as an int
+		s += ".0"
+	}
+	return s
+}
+
+func (t TemplateComments) handleTemplateError(err error) error {
 	level := slog.LevelWarn
 	switch {
-	case err != nil && strings.Contains(err.Error(), "map has no entry for key"):
-		if t.conf.IgnoreUnsetErrors {
-			level = slog.LevelDebug
-		} else {
-			return node.NewPrintableTemplateError(err, n, tmplSrc, tmplTk)
+	case strings.Contains(err.Error(), "map has no entry for key"):
+		if !t.conf.IgnoreUnsetErrors {
+			return err
 		}
-	case t.conf.IgnoreTemplateErrors:
-	default:
-		return node.NewPrintableTemplateError(err, n, tmplSrc, tmplTk)
+		level = slog.LevelDebug
+	case !t.conf.IgnoreTemplateErrors:
+		return err
 	}
-
-	t.nodeLogger(n, tmplSrc).Log(context.Background(), level,
-		"Skipping value due to template error",
-		"error", err,
-	)
+	t.log.Log(context.Background(), level, "Skipping value due to template error", "error", err)
 	return nil
 }

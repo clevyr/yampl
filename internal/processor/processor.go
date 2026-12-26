@@ -3,7 +3,6 @@ package processor
 import (
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -12,13 +11,8 @@ import (
 	"strings"
 
 	"gabe565.com/utils/coloryaml"
-	"gabe565.com/utils/termx"
 	"github.com/clevyr/yampl/internal/config"
-	"github.com/clevyr/yampl/internal/node"
-	"github.com/clevyr/yampl/internal/parser"
 	"github.com/clevyr/yampl/internal/util"
-	"github.com/clevyr/yampl/internal/visitor"
-	"github.com/goccy/go-yaml/ast"
 )
 
 type FileTask struct {
@@ -277,38 +271,4 @@ func writeInplace(root *os.Root, name string, mode os.FileMode, s string) error 
 		return err
 	}
 	return out.Close()
-}
-
-func templateReader(conf *config.Config, path string, r io.Reader) (string, error) {
-	file, err := parser.ParseReader(r)
-	if err != nil {
-		return "", err
-	}
-
-	v := visitor.NewTemplateComments(conf, path)
-	for _, doc := range file.Docs {
-		if doc.Body == nil {
-			continue
-		}
-
-		ast.Walk(&v, doc.Body)
-
-		if err := v.Error(); err != nil {
-			var printable node.PrintableError
-			if errors.As(err, &printable) {
-				colored := termx.IsColor(os.Stderr)
-				return "", fmt.Errorf("%w\n%v", err, printable.AnnotateSource(file.String(), colored))
-			}
-			return "", err
-		}
-	}
-
-	s := strings.TrimSuffix(file.String(), "\n")
-	if s == "" {
-		return s, nil
-	}
-	if !strings.HasSuffix(s, "\n") {
-		s += "\n"
-	}
-	return s, nil
 }

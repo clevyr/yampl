@@ -6,15 +6,12 @@ import (
 
 	"github.com/clevyr/yampl/internal/config"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // Test_templateReader_differential renders an exhaustive corpus of template
-// values through the real pipeline and verifies that yaml.v3 — standing in
-// for the wider YAML parser ecosystem — reads every output back as the exact
-// string that was templated. This guards the manual quoting rules in
-// internal/visitor (needsDoubleQuote, isAmbiguousPlain) against gaps and
-// against behavior changes in future goccy versions.
+// values through the real pipeline and verifies that every output is read back
+// as the exact string that was templated.
 func Test_templateReader_differential(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping differential sweep in short mode")
@@ -26,7 +23,7 @@ func Test_templateReader_differential(t *testing.T) {
 		conf := config.New()
 		conf.Vars = config.Vars{"newVal": s}
 
-		got, err := templateReader(conf, "", strings.NewReader(`v: "" #yampl {{ .newVal }}`))
+		got, err := templateReader(conf, "", strings.NewReader(`v: "" #yampl:str {{ .newVal }}`))
 		require.NoError(t, err, "input %q", s)
 
 		var decoded map[string]string

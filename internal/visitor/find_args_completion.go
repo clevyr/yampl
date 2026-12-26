@@ -1,15 +1,16 @@
 package visitor
 
 import (
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 
 	"github.com/clevyr/yampl/internal/config"
-	"github.com/clevyr/yampl/internal/parser"
 	"github.com/clevyr/yampl/internal/util"
-	"github.com/goccy/go-yaml/ast"
 	"github.com/spf13/cobra"
+	"go.yaml.in/yaml/v4"
 )
 
 func RegisterCompletion(cmd *cobra.Command) {
@@ -79,18 +80,15 @@ func valueCompletionFile(f *os.File, v *FindArgs) error {
 		_ = f.Close()
 	}()
 
-	file, err := parser.ParseReader(f)
-	if err != nil {
-		return err
-	}
-
-	for _, doc := range file.Docs {
-		if doc.Body == nil {
-			continue
+	decoder := yaml.NewDecoder(f)
+	for {
+		var n yaml.Node
+		if err := decoder.Decode(&n); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
 		}
-
-		ast.Walk(v, doc.Body)
+		v.Run(&n)
 	}
-
-	return nil
 }

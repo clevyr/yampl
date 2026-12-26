@@ -3,45 +3,53 @@ package comment
 import (
 	"strings"
 
-	"github.com/goccy/go-yaml/ast"
-	"github.com/goccy/go-yaml/token"
+	"go.yaml.in/yaml/v4"
 )
 
-// Parse returns the template, tag, and matched comment token from an ast.Node comment.
-func Parse(prefix string, n ast.Node) (string, Tag, *token.Token) {
-	return ParseGroup(prefix, n.GetComment())
-}
+// Parse returns the template and tag from a yaml.Node LineComment.
+func Parse(prefix string, n *yaml.Node) (string, Tag) {
+	comment := n.LineComment
+	if after, ok := strings.CutPrefix(comment, prefix); ok {
+		// Comment has #yampl prefix
+		comment = after
 
-// ParseGroup returns the template, tag, and matched comment token from a comment group.
-func ParseGroup(prefix string, comments *ast.CommentGroupNode) (string, Tag, *token.Token) {
-	if comments == nil {
-		return "", NoTag, nil
-	}
+		if strings.HasPrefix(comment, " ") {
+			// Tag not provided
+			return comment[1:], NoTag
+		}
 
-	for _, comment := range comments.Comments {
-		s := comment.String()
-		if strings.HasPrefix(s, prefix) {
-			tk := comment.GetToken()
-			// Comment has #yampl prefix
-			s = strings.TrimPrefix(s, prefix)
+		if after, ok := strings.CutPrefix(comment, tagSep); ok {
+			// Match comment tag
+			comment = after
 
-			if strings.HasPrefix(s, " ") {
-				// Tag not provided
-				return s[1:], NoTag, tk
-			}
-
-			if strings.HasPrefix(s, tagSep) {
-				// Match comment tag
-				s = strings.TrimPrefix(s, tagSep)
-
-				for _, tag := range Tags() {
-					prefix := string(tag) + " "
-					if strings.HasPrefix(s, prefix) {
-						return s[len(prefix):], tag, tk
-					}
+			for _, tag := range Tags() {
+				prefix := string(tag) + " "
+				if strings.HasPrefix(comment, prefix) {
+					return comment[len(prefix):], tag
 				}
 			}
 		}
 	}
-	return "", NoTag, nil
+	return "", NoTag
+}
+
+// Move moves a comment between a key and its value after a style change.
+//
+// When a value starts on the same line as its key, the comment is set on the value.
+// This includes collections in flow style, like "[]". When a collection starts on the
+// line after its key (block style), the comment is set on the key.
+//
+// If templating changes the node's style, the comment needs to move or else
+// it will be encoded on the wrong line.
+func Move(key, val *yaml.Node) {
+	isBlock := (val.Kind == yaml.SequenceNode || val.Kind == yaml.MappingNode) &&
+		val.Style&yaml.FlowStyle == 0 && len(val.Content) != 0
+
+	from, to := key, val
+	if isBlock {
+		from, to = val, key
+	}
+	if from.LineComment != "" && to.LineComment == "" {
+		to.LineComment, from.LineComment = from.LineComment, ""
+	}
 }
