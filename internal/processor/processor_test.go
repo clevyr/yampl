@@ -433,3 +433,32 @@ func Fuzz_templateReader(f *testing.F) {
 		}
 	})
 }
+
+func Test_addSourceComments(t *testing.T) {
+	const source = "# Source: a.yaml\n"
+
+	tests := []struct {
+		name string
+		s    string
+		want string
+	}{
+		{"single document", "a: b\n", source + "a: b\n"},
+		{"leading marker", "---\na: b\n", "---\n" + source + "a: b\n"},
+		{"multiple documents", "a: b\n---\nc: d\n", source + "a: b\n---\n" + source + "c: d\n"},
+		{"marker with trailing space", "a: b\n--- \nc: d\n", source + "a: b\n--- \n" + source + "c: d\n"},
+		{"value line ends with marker", "a: |\n  b---\n  c\n", source + "a: |\n  b---\n  c\n"},
+		{"value line is marker", "a: |\n  ---\n  c\n", source + "a: |\n  ---\n  c\n"},
+		{"comment ends with marker", "# b ---\na: b\n", source + "# b ---\na: b\n"},
+		{"key starts with marker", "---a: b\n", source + "---a: b\n"},
+		{
+			"crlf",
+			"a: b\r\n---\r\nc: d\r\n",
+			"# Source: a.yaml\r\na: b\r\n---\r\n# Source: a.yaml\r\nc: d\r\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, addSourceComments(tt.s, "a.yaml"))
+		})
+	}
+}

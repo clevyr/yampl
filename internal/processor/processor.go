@@ -201,13 +201,7 @@ func FlushFile(conf *config.Config, w io.Writer, task FileTask) error {
 	s := task.Content
 	if !conf.Inplace {
 		if !conf.NoSourceComment {
-			source := "# Source: " + task.Path + "\n"
-			if !strings.HasPrefix(s, "---") {
-				s = source + s
-			}
-			if strings.Contains(s, "---") {
-				s = strings.ReplaceAll(s, "---\n", "---\n"+source)
-			}
+			s = addSourceComments(s, task.Path)
 		}
 
 		_, err := coloryaml.WriteString(w, s)
@@ -271,4 +265,28 @@ func writeInplace(root *os.Root, name string, mode os.FileMode, s string) error 
 		return err
 	}
 	return out.Close()
+}
+
+// addSourceComments adds a comment with the source path to the start of each document.
+func addSourceComments(s, path string) string {
+	source := "# Source: " + path + "\n"
+	if strings.Contains(s, "\r\n") {
+		source = "# Source: " + path + "\r\n"
+	}
+
+	var buf strings.Builder
+	first := true
+	for line := range strings.Lines(s) {
+		// Text within a value is always indented, so this can only be a document marker
+		isMarker := strings.TrimRight(line, " \t\r\n") == "---"
+		if first && !isMarker {
+			buf.WriteString(source)
+		}
+		buf.WriteString(line)
+		if isMarker {
+			buf.WriteString(source)
+		}
+		first = false
+	}
+	return buf.String()
 }
