@@ -1,19 +1,24 @@
 package processor
 
 import (
+	"crypto/rand"
 	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
 )
 
-const blankLineMarker = "#_yampl_newline"
+// newBlankLineMarker returns a comment that stands in for a blank line. It is random
+// so that it can't match text in the file or in a templated value.
+func newBlankLineMarker() string {
+	return "#_yampl_newline_" + rand.Text()
+}
 
-// markBlankLines replaces blank lines in src with a comment. Blank lines inside
+// markBlankLines replaces blank lines in src with marker. Blank lines inside
 // of multi-line strings are part of the value, and flow collections are
 // reformatted, so blank lines in both are left alone. Leading and trailing blank
 // lines are not kept.
-func markBlankLines(src string, docs []*yaml.Node) string {
+func markBlankLines(src, marker string, docs []*yaml.Node) string {
 	s := newBlankLineScanner(src)
 	for _, doc := range docs {
 		s.scan(doc)
@@ -31,18 +36,18 @@ func markBlankLines(src string, docs []*yaml.Node) string {
 			found = true
 		} else if found && !s.skip[i] && i >= first {
 			// Match the next line's indent so that the comment is attached to it
-			lines[i] = indent + blankLineMarker
+			lines[i] = indent + marker
 		}
 	}
 	return strings.Join(lines, "\n")
 }
 
 // unmarkBlankLines turns the comments added by markBlankLines into blank lines.
-func unmarkBlankLines(s string) string {
+func unmarkBlankLines(s, marker string) string {
 	var buf strings.Builder
 	buf.Grow(len(s))
 	for line := range strings.Lines(s) {
-		if before, ok := strings.CutSuffix(line, blankLineMarker+"\n"); ok {
+		if before, ok := strings.CutSuffix(line, marker+"\n"); ok {
 			if before = strings.TrimRight(before, " "); before != "" {
 				buf.WriteString(before + "\n")
 			}

@@ -257,6 +257,15 @@ func Test_templateReader(t *testing.T) {
 			require.NoError,
 		},
 		{
+			"text like a blank line marker is kept",
+			args{
+				config.New(),
+				strings.NewReader("a: b #_yampl_newline\n\n#_yampl_newline\nc: |\n  d\n  #_yampl_newline\n  e\n"),
+			},
+			"a: b #_yampl_newline\n\n#_yampl_newline\nc: |\n  d\n  #_yampl_newline\n  e\n",
+			require.NoError,
+		},
+		{
 			"comment only",
 			args{config.New(), strings.NewReader("# a\n\n# b")},
 			"# a\n\n# b",

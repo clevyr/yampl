@@ -41,7 +41,8 @@ func templateReader(conf *config.Config, path string, r io.Reader) (string, erro
 
 	// Blank lines are not part of the YAML node tree, so they are replaced with
 	// comments that get removed after encoding.
-	if marked, err := decode(markBlankLines(src, docs)); err == nil && equalDocs(docs, marked) {
+	marker := newBlankLineMarker()
+	if marked, err := decode(markBlankLines(src, marker, docs)); err == nil && equalDocs(docs, marked) {
 		docs = marked
 	} else {
 		slog.Warn("Failed to preserve blank lines", "file", path)
@@ -63,7 +64,7 @@ func templateReader(conf *config.Config, path string, r io.Reader) (string, erro
 		return "", err
 	}
 
-	s = header + unmarkBlankLines(s)
+	s = header + unmarkBlankLines(s, marker)
 	if crlf {
 		s = strings.ReplaceAll(s, "\n", "\r\n")
 	}
